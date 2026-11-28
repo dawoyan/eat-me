@@ -49,6 +49,8 @@ import org.json.JSONObject
 import java.io.File
 import java.time.Clock
 import java.time.LocalTime
+import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -71,6 +73,8 @@ class MainActivity : ComponentActivity() {
         Catalog(foods)
     }
     private var provider: ProcessCameraProvider? = null
+    private var statsMonth = YearMonth.now()
+    private var statsDay = LocalDate.now()
     private var screen = "Camera"
     private var shot: Bitmap? = null
     private var items = mutableListOf<Portion>()
@@ -133,6 +137,7 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) {
                         val snapshot = JSONObject().put("version", 1)
                             .put("meals", JSONArray(diary.all().map { it.json() }))
+                            .put("measurements", measurementJson())
                         checkNotNull(contentResolver.openOutputStream(uri)).bufferedWriter().use { writer ->
                             writer.write(snapshot.toString(2))
                         }
@@ -155,6 +160,7 @@ class MainActivity : ComponentActivity() {
                 when {
                     screen == "Camera" -> finish()
                     screen == "Choose food" -> result()
+                    screen == "Day details" -> statistics()
                     editing && screen == "Meal" -> history()
                     else -> camera()
                 }
@@ -652,25 +658,147 @@ class MainActivity : ComponentActivity() {
         dialog.show()
     }
 
+    private fun measurementJson(): JSONObject = try {
+        JSONObject(prefs.getString("measurements", "{}").orEmpty())
+    } catch (_: Exception) { JSONObject() }
+
+    private fun measurements(): Map<LocalDate, JSONObject> {
+        val data = measurementJson()
+        return data.keys().asSequence().mapNotNull { key ->
+            try { LocalDate.parse(key) to data.getJSONObject(key) } catch (_: Exception) { null }
+        }.toMap()
+    }
+
+    private fun measurementText(entry: JSONObject): String {
+        val weight = entry.optDouble("weight", Double.NaN)
+        val height = entry.optDouble("height", Double.NaN)
+        val fat = entry.optDouble("fat", Double.NaN)
+        val waist = entry.optDouble("waist", Double.NaN)
+        return buildList {
+            if (weight.isFinite()) add("${formatMeasure(weight)} kg")
+            if (height.isFinite()) add("${formatMeasure(height)} cm tall")
+            if (weight.isFinite() && height.isFinite() && height > 0) add("BMI ${formatMeasure(weight / ((height / 100) * (height / 100)))}")
+            if (fat.isFinite()) add("${formatMeasure(fat)}% body fat")
+            if (waist.isFinite()) add("${formatMeasure(waist)} cm waist")
+        }.joinToString(" · ")
+    }
+
+    private fun formatMeasure(value: Double) = String.format(java.util.Locale.getDefault(), "%.1f", value)
+
     private fun statistics() {
-        page("Statistics", "Statistics")
+        page("Statistics", "Progress")
         val meals = diary.all()
         val zone = ZoneId.systemDefault()
-        val today = java.time.LocalDate.now(zone)
-        body.block(text("Based on amounts eaten in your saved diary. Unknown nutrients remain unknown."))
-        listOf(1 to "Today", 7 to "Last 7 days", 30 to "Last 30 days").forEach { (days, label) ->
-            val selected = meals.filter { val d = it.at.atZone(zone).toLocalDate(); !d.isBefore(today.minusDays((days - 1).toLong())) && !d.isAfter(today) }
-            body.block(heading(label))
-            body.block(text("${selected.size} meals"))
-            if (selected.isNotEmpty()) body.block(text(nutrition(total(selected.flatMap { it.items }) { it.grams * it.fraction })))
+        val entries = measurements()
+        val latest = entries.entries.maxByOrNull { it.key }
+        body.block(text("Your meals and measurements, together in one calendar.", 15f))
+        if (latest != null) {
+            body.block(heading("Latest measurements", 20f))
+            body.block(text("${latest.key.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))} · ${measurementText(latest.value)}"))
+            val weights = entries.entries.sortedBy { it.key }.mapNotNull { e ->
+                e.value.optDouble("weight", Double.NaN).takeIf { it.isFinite() }?.let { e.key to it }
+            }
+            if (weights.size > 1) {
+                val change = weights.last().second - weights.first().second
+                body.block(text("Weight change since ${weights.first().first.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))}: ${if (change > 0) "+" else ""}${formatMeasure(change)} kg"))
+            }
         }
-        body.block(heading("Daily calories · last 7 days"))
-        for (offset in 6 downTo 0) {
-            val day = today.minusDays(offset.toLong())
-            val selected = meals.filter { it.at.atZone(zone).toLocalDate() == day }
-            val calories = total(selected.flatMap { it.items }) { it.grams * it.fraction }[0]
-            body.block(text("${day.format(DateTimeFormatter.ofPattern("MMM d"))}  ·  " + if (selected.isEmpty()) "No meals" else "${calories?.roundToInt() ?: "Unknown"} kcal"))
+        body.block(button("Add or update today's measurements", true) { statsDay = LocalDate.now(); editMeasurements(statsDay) })
+        body.block(row(button("‹ Previous") { statsMonth = statsMonth.minusMonths(1); statistics() },
+            button(statsMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy"))) {},
+            button("Next ›") { statsMonth = statsMonth.plusMonths(1); statistics() }))
+        val monthMeals = meals.filter { YearMonth.from(it.at.atZone(zone)) == statsMonth }
+        body.block(text("${monthMeals.size} meals logged this month" + if (monthMeals.isEmpty()) "" else "\n" + nutrition(total(monthMeals.flatMap { it.items }) { it.grams * it.fraction })))
+        body.block(text("Tap a day to see its meals or update measurements. ● Meal  ◆ Measurements", 13f))
+        body.block(row(*listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").map { label -> text(label, 12f).apply { gravity = Gravity.CENTER } }.toTypedArray()))
+        val first = statsMonth.atDay(1)
+        val offset = first.dayOfWeek.value - 1
+        val count = statsMonth.lengthOfMonth()
+        for (week in 0 until ((offset + count + 6) / 7)) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (weekday in 0..6) {
+                val number = week * 7 + weekday - offset + 1
+                val cell = if (number in 1..count) {
+                    val date = statsMonth.atDay(number)
+                    val hasMeal = meals.any { it.at.atZone(zone).toLocalDate() == date }
+                    val hasMeasurement = entries.containsKey(date)
+                    button("$number\n${if (hasMeal) "●" else ""}${if (hasMeasurement) "◆" else ""}", date == LocalDate.now()) { statsDay = date; dayDetails(date) }.apply {
+                        textSize = 12f; setPadding(0, 0, 0, 0); minHeight = dp(50); minimumHeight = dp(50)
+                        contentDescription = "$date${if (hasMeal) ", meals logged" else ""}${if (hasMeasurement) ", measurements recorded" else ""}"
+                    }
+                } else View(this)
+                line.addView(cell, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(2) })
+            }
+            body.block(line)
         }
+        body.block(text("Nutrition totals use amounts eaten; missing values are shown as unknown.", 13f))
+    }
+
+    private fun dayDetails(date: LocalDate) {
+        statsDay = date
+        statsMonth = YearMonth.from(date)
+        page("Day details", date.format(DateTimeFormatter.ofPattern("MMM d, yyyy")))
+        body.block(button("‹ Calendar") { statistics() })
+        val entry = measurements()[date]
+        body.block(heading("Body measurements"))
+        body.block(text(entry?.let { measurementText(it) } ?: "No measurements recorded."))
+        body.block(button(if (entry == null) "Add measurements" else "Edit measurements") { editMeasurements(date) })
+        if (entry != null) body.block(button("Delete measurements") {
+            confirm("Delete measurements for this day?") {
+                val data = measurementJson(); data.remove(date.toString())
+                prefs.edit().putString("measurements", data.toString()).apply(); dayDetails(date)
+            }
+        })
+        val meals = diary.all().filter { it.at.atZone(ZoneId.systemDefault()).toLocalDate() == date }
+        body.block(heading("Meals"))
+        if (meals.isEmpty()) body.block(text("No meals logged on this day."))
+        else {
+            body.block(text(nutrition(total(meals.flatMap { it.items }) { it.grams * it.fraction })))
+            meals.forEach { meal ->
+                body.block(heading(meal.at.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")), 18f))
+                body.block(text(meal.items.joinToString { "${it.food.name} · ${(it.grams * it.fraction).roundToInt()} g" }))
+                body.block(text(nutrition(total(meal.items) { it.grams * it.fraction }), 14f))
+                body.block(button("Edit meal") { editing = true; mealId = meal.id; items = meal.items.toMutableList(); details = ""; assumption = ""; result() })
+            }
+        }
+    }
+
+    private fun editMeasurements(date: LocalDate) {
+        val entries = measurements()
+        val existing = entries[date]
+        val prior = entries.filter { (day, value) -> !day.isAfter(date) && value.has("height") }.maxByOrNull { it.key }?.value
+        val layout = column().apply { setPadding(dp(20), 0, dp(20), 0) }
+        layout.block(text("Measurements for ${date.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))}. Height is carried forward; other fields are optional."))
+        fun initial(key: String, carry: Boolean = false): String {
+            val value = (existing ?: if (carry) prior else null)?.optDouble(key, Double.NaN) ?: Double.NaN
+            return if (value.isFinite()) value.toString() else ""
+        }
+        val weight = field("Weight (kg)", initial("weight"), true)
+        val height = field("Height (cm)", initial("height", true), true)
+        val fat = field("Body fat (%)", initial("fat"), true)
+        val waist = field("Waist (cm)", initial("waist"), true)
+        listOf(weight, height, fat, waist).forEach { layout.block(it) }
+        val dialog = AlertDialog.Builder(this).setTitle("Body measurements").setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val fields = listOf(Triple("weight", weight, 1.0..500.0), Triple("height", height, 30.0..300.0), Triple("fat", fat, 0.0..100.0), Triple("waist", waist, 1.0..300.0))
+                val data = JSONObject()
+                for ((key, input, range) in fields) {
+                    val raw = input.text.toString().trim().replace(',', '.')
+                    if (raw.isNotEmpty()) {
+                        val value = raw.toDoubleOrNull()
+                        if (value == null || !value.isFinite() || value !in range) { input.error = "Enter a valid value"; return@setOnClickListener }
+                        data.put(key, value)
+                    }
+                }
+                if (data.length() == 0) { toast("Enter at least one measurement."); return@setOnClickListener }
+                val all = measurementJson(); all.put(date.toString(), data)
+                prefs.edit().putString("measurements", all.toString()).apply()
+                dialog.dismiss(); dayDetails(date)
+            }
+        }
+        dialog.show()
     }
 
     private fun history() {
