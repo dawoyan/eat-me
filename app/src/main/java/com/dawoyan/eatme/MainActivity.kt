@@ -159,7 +159,7 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 when {
                     screen == "Camera" -> finish()
-                    screen == "Choose food" -> result()
+                    screen == "Choose food" || screen == "Edit food" -> result()
                     screen == "Day details" -> statistics()
                     editing && screen == "Meal" -> history()
                     else -> camera()
@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (screen in listOf("Meal", "Choose food", "Analyzing")) {
+        if (screen in listOf("Meal", "Choose food", "Edit food", "Analyzing")) {
             outState.putString("draft", Meal(mealId, java.time.Instant.now(),
                 ZoneId.systemDefault().id, items).json().toString())
             outState.putBoolean("editing", editing)
@@ -449,34 +449,17 @@ class MainActivity : ComponentActivity() {
         }
         if (items.isEmpty()) body.block(text("Add foods and portions to estimate nutrition."))
         if (items.isNotEmpty()) {
-            body.block(heading("Full meal · total before eating"))
-            body.block(text(nutrition(total(items) { it.grams })))
-            if (items.any { it.low != it.high }) {
-                val low = total(items) { it.low }[0]
-                val high = total(items) { it.high }[0]
-                if (prefs.getBoolean("calories", true) && low != null && high != null) {
-                    body.block(text("Portion estimate · ${low.roundToInt()}–${high.roundToInt()} kcal"))
-                }
-            }
-            body.block(heading("Foods and portions"))
+            body.block(heading("Foods"))
+            body.block(text("Tap a food to change its name or amount."))
             items.forEachIndexed { index, item ->
-                body.block(button("${item.food.name} · ${item.grams.roundToInt()} g · ${(item.fraction * 100).roundToInt()}% eaten") {
-                    editPortion(index)
-                })
-                if (item.preparation.isNotBlank()) body.block(text(item.preparation))
-                if (item.food.source == "unmatched") {
-                    body.block(button("Match nutrition") { chooseFood(index) })
-                } else {
-                    body.block(text(nutrition(total(listOf(item)) { it.grams }) +
-                        when (item.food.source) { "label" -> " · User label"; "generic" -> " · Typical values"; else -> " · USDA FDC ${item.food.source}" }, 14f))
-                    body.block(button("Change food match") { chooseFood(index) })
-                }
+                body.block(button("${item.food.name} · ${item.grams.roundToInt()} g · ${(item.fraction * 100).roundToInt()}% eaten  ›") { editPortion(index) })
+                body.block(text(if (item.food.source == "unmatched") "Choose a food match to calculate nutrition."
+                    else nutrition(total(listOf(item)) { it.grams * it.fraction }), 14f))
             }
-            body.block(text(assumption.ifBlank { "Add oil, sauce or dressing separately if included." }))
             body.block(heading("Total eaten"))
             body.block(text(nutrition(total(items) { it.grams * it.fraction })))
         }
-        body.block(row(button("Add food") { chooseFood(null) }, button("Add label data") { customFood(null) }))
+        body.block(button("+ Add food") { chooseFood(null) })
         if (shot != null) body.block(button("Read package label or barcode") { readPackage() })
         body.block(heading("Meal timing"))
         val clock = Clock.systemDefaultZone()
@@ -531,31 +514,7 @@ class MainActivity : ComponentActivity() {
         setText(initial)
     }
 
-    private fun chooseFood(index: Int?) {
-        page("Choose food", "Find food")
-        val query = field("Food name · English / Հայերեն / Русский", index?.let {
-            items[it].food.name
-        }.orEmpty())
-        body.block(query)
-        body.block(button("Enter nutrition from a label") { customFood(index) })
-        val matches = column()
-        body.block(matches)
-        fun refresh() {
-            matches.removeAllViews()
-            val found = catalog.search(query.text.toString())
-            if (found.isEmpty()) matches.block(text("No match found. Try another name or enter nutrition from a label."))
-            found.forEach { food ->
-                matches.block(button(food.name) {
-                    if (index == null) items.add(Portion(food, 100.0))
-                    else items[index] = items[index].copy(food = food)
-                    result()
-                    editPortion(index ?: items.lastIndex)
-                })
-            }
-        }
-        query.doAfterTextChanged { refresh() }
-        refresh()
-    }
+    private fun chooseFood(index: Int?) = foodEditor(index)
 
     private fun readPackage() {
         val photo = shot ?: return
@@ -618,47 +577,76 @@ class MainActivity : ComponentActivity() {
         dialog.show()
     }
 
-    private var activePortionDialog: AlertDialog? = null
+    private fun editPortion(index: Int) = foodEditor(index)
 
-    private fun editPortion(index: Int) {
-        val item = items[index]
-        val layout = column().apply { setPadding(dp(14), 0, dp(14), 0) }
-        val grams = field("Full amount in grams", item.grams.toString(), true)
-        val fraction = field("Percent eaten", (item.fraction * 100).roundToInt().toString(), true)
-        val prep = field("Preparation", item.preparation)
-        layout.block(grams)
-        layout.block(fraction)
-        layout.block(row(*listOf("¼" to 25, "½" to 50, "¾" to 75, "All" to 100).map { (label, value) ->
-            button(label) { fraction.setText(value.toString()) }
-        }.toTypedArray()))
-        layout.block(prep)
-        layout.block(button("Change food or label values") {
-            activePortionDialog?.dismiss()
-            chooseFood(index)
-        })
-        val dialog = AlertDialog.Builder(this).setTitle(item.food.name).setView(layout)
-            .setNegativeButton("Cancel", null).setNeutralButton("Remove") { _, _ -> items.removeAt(index); result() }
-            .setPositiveButton("Apply", null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val weight = grams.text.toString().toDoubleOrNull()
-                val percent = fraction.text.toString().toDoubleOrNull()
-                val preparation = prep.text.toString().trim()
-                if (weight == null || weight !in 0.1..5000.0 || percent == null ||
-                    percent !in 0.0..100.0 || preparation.length > 80) {
-                    toast("Use 0.1–5000 g, 0–100% eaten and a short preparation description.")
-                    return@setOnClickListener
-                }
-                val unchanged = weight == item.grams
-                items[index] = item.copy(grams = weight, fraction = percent / 100, preparation = preparation,
-                    low = if (unchanged) item.low else weight, high = if (unchanged) item.high else weight)
-                dialog.dismiss()
-                result()
+    private fun foodEditor(index: Int?) {
+        val original = index?.let { items[it] }
+        var selected = original?.food
+        page("Edit food", if (index == null) "Add food" else "Edit food")
+        body.block(text("Enter a food name, then choose the closest match for nutrition."))
+        val name = field("Food name · English / Հայերեն / Русский", original?.food?.name.orEmpty())
+        val grams = field("Amount (g)", (original?.grams ?: 100.0).toString(), true)
+        val percent = field("Percent eaten", ((original?.fraction ?: 1.0) * 100).roundToInt().toString(), true)
+        body.block(name)
+        val matchStatus = text("")
+        body.block(matchStatus)
+        val matches = column()
+        body.block(matches)
+        body.block(grams)
+        body.block(percent)
+        val preview = text("")
+        body.block(preview)
+        fun updatePreview() {
+            val food = selected
+            val weight = grams.text.toString().replace(',', '.').toDoubleOrNull()
+            val eaten = percent.text.toString().replace(',', '.').toDoubleOrNull()
+            matchStatus.text = if (food == null || food.source == "unmatched") "Choose a matching food below." else "Nutrition match: ${food.name}"
+            preview.text = if (food != null && food.source != "unmatched" && weight != null && weight in 0.1..5000.0 && eaten != null && eaten in 0.0..100.0)
+                "Estimated total eaten\n" + nutrition(total(listOf(Portion(food, weight, fraction = eaten / 100))) { it.grams * it.fraction })
+                else "Enter a valid amount and choose a match to calculate nutrition."
+        }
+        fun showMatches() {
+            matches.removeAllViews()
+            val query = name.text.toString().trim()
+            if (query.isBlank()) return
+            val found = catalog.search(query).take(5)
+            if (found.isEmpty()) matches.block(text("No matching food found. Try another name or enter label values.", 14f))
+            else {
+                matches.block(text("Choose a match:", 14f))
+                found.forEach { food -> matches.block(button(food.name) {
+                    selected = food
+                    name.setText(food.name)
+                    name.setSelection(name.length())
+                    matches.removeAllViews()
+                    updatePreview()
+                }) }
             }
         }
-        activePortionDialog = dialog
-        dialog.setOnDismissListener { activePortionDialog = null }
-        dialog.show()
+        name.doAfterTextChanged {
+            if (selected?.name != it.toString()) selected = null
+            showMatches(); updatePreview()
+        }
+        grams.doAfterTextChanged { updatePreview() }
+        percent.doAfterTextChanged { updatePreview() }
+        body.block(button("Save food", true) {
+            val food = selected
+            val weight = grams.text.toString().replace(',', '.').toDoubleOrNull()
+            val eaten = percent.text.toString().replace(',', '.').toDoubleOrNull()
+            if (food == null || food.source == "unmatched") { toast("Choose a matching food first."); return@button }
+            if (weight == null || weight !in 0.1..5000.0 || eaten == null || eaten !in 0.0..100.0) {
+                toast("Enter 0.1–5000 g and 0–100% eaten."); return@button
+            }
+            val item = Portion(food, weight, fraction = eaten / 100, preparation = original?.preparation.orEmpty(),
+                low = if (original != null && original.grams == weight) original.low else weight,
+                high = if (original != null && original.grams == weight) original.high else weight)
+            if (index == null) items.add(item) else items[index] = item
+            result()
+        })
+        if (index != null) body.block(button("Remove food") { items.removeAt(index); result() })
+        body.block(button("Enter nutrition from a label") { customFood(index) })
+        body.block(button("Cancel") { result() })
+        if (original?.food?.source == "unmatched") showMatches()
+        updatePreview()
     }
 
     private fun measurementJson(): JSONObject = try {
