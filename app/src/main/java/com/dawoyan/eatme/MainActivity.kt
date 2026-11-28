@@ -86,6 +86,10 @@ class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (screen == "Camera") camera()
     }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) { prefs.edit().putBoolean("waterReminder", false).apply(); WaterReminder.update(this, false); toast("Notifications are needed for water reminders.") }
+        if (screen == "Settings") settings()
+    }
     private val gallery = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) {
         it?.let { uri -> openPhoto(uri) }
     }
@@ -268,7 +272,7 @@ class MainActivity : ComponentActivity() {
         details = ""
         assumption = ""
         page("Camera", "Eat-me", false)
-        body.block(row(button("History") { history() }, button("Settings") { settings() }))
+        body.block(row(button("History") { history() }, button("Statistics") { statistics() }, button("Settings") { settings() }))
         val targetBody = body
         val frame = FrameLayout(this).apply { background = rounded(surface); clipToOutline = true }
         body.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
@@ -520,7 +524,7 @@ class MainActivity : ComponentActivity() {
 
     private fun chooseFood(index: Int?) {
         page("Choose food", "Find food")
-        val query = field("Search USDA foods", index?.let {
+        val query = field("Food name · English / Հայերեն / Русский", index?.let {
             items[it].food.name
         }.orEmpty())
         body.block(query)
@@ -530,7 +534,7 @@ class MainActivity : ComponentActivity() {
         fun refresh() {
             matches.removeAllViews()
             val found = catalog.search(query.text.toString())
-            if (found.isEmpty()) matches.block(text("No matching food. Try fewer words or enter label values."))
+            if (found.isEmpty()) matches.block(text("No match found. Try another name or enter nutrition from a label."))
             found.forEach { food ->
                 matches.block(button(food.name) {
                     if (index == null) items.add(Portion(food, 100.0))
@@ -648,6 +652,27 @@ class MainActivity : ComponentActivity() {
         dialog.show()
     }
 
+    private fun statistics() {
+        page("Statistics", "Statistics")
+        val meals = diary.all()
+        val zone = ZoneId.systemDefault()
+        val today = java.time.LocalDate.now(zone)
+        body.block(text("Based on amounts eaten in your saved diary. Unknown nutrients remain unknown."))
+        listOf(1 to "Today", 7 to "Last 7 days", 30 to "Last 30 days").forEach { (days, label) ->
+            val selected = meals.filter { val d = it.at.atZone(zone).toLocalDate(); !d.isBefore(today.minusDays((days - 1).toLong())) && !d.isAfter(today) }
+            body.block(heading(label))
+            body.block(text("${selected.size} meals"))
+            if (selected.isNotEmpty()) body.block(text(nutrition(total(selected.flatMap { it.items }) { it.grams * it.fraction })))
+        }
+        body.block(heading("Daily calories · last 7 days"))
+        for (offset in 6 downTo 0) {
+            val day = today.minusDays(offset.toLong())
+            val selected = meals.filter { it.at.atZone(zone).toLocalDate() == day }
+            val calories = total(selected.flatMap { it.items }) { it.grams * it.fraction }[0]
+            body.block(text("${day.format(DateTimeFormatter.ofPattern("MMM d"))}  ·  " + if (selected.isEmpty()) "No meals" else "${calories?.roundToInt() ?: "Unknown"} kcal"))
+        }
+    }
+
     private fun history() {
         shot = null
         page("History", "Meal diary")
@@ -675,6 +700,16 @@ class MainActivity : ComponentActivity() {
 
     private fun settings() {
         page("Settings", "Settings")
+        val enabled = prefs.getBoolean("waterReminder", false)
+        body.block(heading("Water reminder"))
+        body.block(text("A reminder about every 2 hours between 9:00 and 22:00. Timing may vary with battery settings."))
+        body.block(button(if (enabled) "Water reminders · On" else "Water reminders · Off") {
+            val next = !enabled
+            prefs.edit().putBoolean("waterReminder", next).apply()
+            WaterReminder.update(this, next)
+            if (next && android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else settings()
+        })
         val current = prefs.getString("model", "Auto")
         body.block(heading("Local recognition"))
         body.block(text("Auto uses compatible Gemini Nano already available through Android first. Gemma is a separate fallback."))

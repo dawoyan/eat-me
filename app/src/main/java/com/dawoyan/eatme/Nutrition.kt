@@ -116,6 +116,25 @@ class Catalog(private val foods: List<Food>) {
     private fun tokens(value: String) = Regex("[a-z]+").findAll(value.lowercase(Locale.ROOT)).map { stem(it.value) }.toList()
 
     private companion object {
+        val translations = mapOf(
+            "խնձոր" to "apple", "яблоко" to "apple", "банан" to "banana", "բանան" to "banana",
+            "նարինջ" to "orange", "апельсин" to "orange", "տանձ" to "pear", "груша" to "pear",
+            "խաղող" to "grapes", "виноград" to "grapes", "ելակ" to "strawberry", "клубника" to "strawberry",
+            "հաց" to "bread", "хлеб" to "bread", "ձու" to "egg", "яйцо" to "egg", "яйца" to "egg",
+            "կաթ" to "milk", "молоко" to "milk", "պանիր" to "cheese", "сыр" to "cheese",
+            "մածուն" to "yogurt", "йогурт" to "yogurt", "կարագ" to "butter", "масло" to "butter",
+            "հավ" to "chicken", "курица" to "chicken", "куриное филе" to "chicken breast", "հավի կրծքամիս" to "chicken breast",
+            "տավարի միս" to "beef", "говядина" to "beef", "խոզի միս" to "pork", "свинина" to "pork",
+            "խոզապուխտ" to "ham", "ветчина" to "ham", "ձուկ" to "fish", "рыба" to "fish",
+            "բրինձ" to "rice", "рис" to "rice", "կարտոֆիլ" to "potato", "картофель" to "potato", "картошка" to "potato",
+            "լոլիկ" to "tomato", "помидор" to "tomato", "томат" to "tomato", "վարունգ" to "cucumber", "огурец" to "cucumber",
+            "գազար" to "carrot", "морковь" to "carrot", "սոխ" to "onion", "лук" to "onion",
+            "լոբի" to "beans", "фасоль" to "beans", "ոսպ" to "lentils", "чечевица" to "lentils",
+            "ընկույզ" to "walnut", "грецкий орех" to "walnut", "մեղր" to "honey", "мёд" to "honey", "мед" to "honey",
+            "մակարոն" to "pasta", "макароны" to "pasta", "վարսակ" to "oats", "овсянка" to "oats",
+            "ջուր" to "water", "вода" to "water", "սուրճ" to "coffee", "кофе" to "coffee", "թեյ" to "tea", "чай" to "tea",
+            "լավաշ" to "flatbread", "лаваш" to "flatbread", "տոլմա" to "dolma", "долма" to "dolma",
+            "խորոված" to "khorovats", "шашлык" to "grilled", "գաթա" to "pastry", "гата" to "pastry")
         val prepWords = mapOf("fresh" to listOf("raw"), "uncooked" to listOf("raw"), "steamed" to listOf("cooked"),
             "boiled" to listOf("boiled", "cooked"), "fried" to listOf("fried"), "grilled" to listOf("grilled", "cooked"),
             "baked" to listOf("baked", "cooked"), "roasted" to listOf("roasted", "cooked"), "cooked" to listOf("cooked"),
@@ -133,19 +152,20 @@ class Catalog(private val foods: List<Food>) {
         .findAll(value.lowercase(Locale.ROOT)).map { it.value }.toSet()
 
     fun search(query: String): List<Food> {
-        val alias = when (query.trim().lowercase(Locale.ROOT)) {
+        val translated = translations[query.trim().lowercase(Locale.ROOT)] ?: query
+        val alias = when (translated.trim().lowercase(Locale.ROOT)) {
             "lavash", "լավաշ" -> "flatbread"
             "dolma", "տոլմա" -> "grape leaves"
             "harissa", "հարիսա" -> "wheat"
             "khorovats", "խորոված" -> "grilled"
             "spas", "սպաս" -> "yogurt"
             "gata", "գաթա" -> "pastry"
-            else -> query
+            else -> translated
         }
         val words = alias.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val exact = foods.filter { food -> words.all { w -> Regex("\\b" + Regex.escape(w), RegexOption.IGNORE_CASE).containsMatchIn(food.name) } }
             .sortedBy { it.name.length }.take(25)
-        return exact.ifEmpty { ranked(query, "").take(25).map { it.first } }
+        return exact.ifEmpty { ranked(translated, "").take(25).map { it.first } }
     }
 }
 
