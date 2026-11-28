@@ -86,25 +86,31 @@ class MainActivity : ComponentActivity() {
     private val gallery = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) {
         it?.let { uri -> openPhoto(uri) }
     }
-    private val importModel = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
-        it?.let { uri ->
-            modelTask = lifecycleScope.launch {
-                try {
-                    vision.install(uri) { percent ->
-                        runOnUiThread { settingsStatus?.text = "Verifying model · $percent%" }
-                    }
-                    toast("Gemma installed")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    toast(e.message ?: "Import failed")
-                } finally {
-                    modelTask = null
-                    if (screen == "Settings" && !isDestroyed) settings()
-                }
-            }
+    private val importModel = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val uri = it.data?.data
+        if (it.resultCode == RESULT_OK && uri != null) {
+            setupGemma("Importing") { progress -> vision.install(uri, progress) }
         }
     }
+
+    private fun setupGemma(label: String, install: suspend ((Int) -> Unit) -> Unit) {
+        if (modelTask?.isActive == true) return
+        modelTask = lifecycleScope.launch {
+            try {
+                install { percent -> runOnUiThread { settingsStatus?.text = "$label Gemma · $percent%" } }
+                toast("Gemma installed")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(e.message ?: "Gemma setup failed.")
+            } finally {
+                modelTask = null
+                if (screen == "Settings" && !isDestroyed) settings()
+            }
+        }
+        settings()
+    }
+
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         it?.let { uri ->
             lifecycleScope.launch {
@@ -650,7 +656,7 @@ class MainActivity : ComponentActivity() {
         page("Settings", "Settings")
         val current = prefs.getString("model", "Auto")
         body.block(heading("Local recognition"))
-        body.block(text("Auto tries a ready system model, then an installed Gemma model. Both are provisional on this device."))
+        body.block(text("Auto uses compatible Gemini Nano already available through Android first. Gemma is a separate fallback."))
         body.block(button("Model mode · $current") {
             val choices = arrayOf("Auto", "Gemini Nano", "Gemma", "Manual")
             AlertDialog.Builder(this).setTitle("Choose model").setSingleChoiceItems(choices, choices.indexOf(current)) { dialog, i ->
@@ -697,7 +703,7 @@ class MainActivity : ComponentActivity() {
         body.block(text(when {
             vision.installed -> "Verified model installed · 2.59 GB"
             !vision.supported -> "Requires a 64-bit ARM device."
-            else -> "Download the 2.59 GB model on Wi-Fi, then import the .litertlm file. Eat-me verifies its SHA-256."
+            else -> "Optional · 2.59 GB. Download directly or import the matching .litertlm file from Downloads. Models stored privately by other apps are unavailable to Eat-me."
         }))
         if (modelTask == null && vision.supported) {
             if (vision.installed) body.block(button("Delete Gemma model") {
@@ -705,10 +711,22 @@ class MainActivity : ComponentActivity() {
                     lifecycleScope.launch { vision.deleteGemma(); settings() }
                 }
             })
-            else body.block(row(button("Official download") {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(vision.catalog.getString("url")))) }
-                catch (_: Exception) { toast("No browser available.") }
-            }, button("Import model") { importModel.launch(arrayOf("*/*")) }))
+            else body.block(row(button("Download in Eat-me") {
+                AlertDialog.Builder(this).setTitle("Download Gemma 4 E2B?")
+                    .setMessage("Downloads 2.59 GB over an unmetered connection. Keep Eat-me open until it finishes.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Download") { _, _ ->
+                        setupGemma("Downloading") { progress -> vision.download(progress) }
+                    }.show()
+            }, button("Import from Downloads") {
+                try {
+                    importModel.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                            android.provider.DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads"))
+                    })
+                } catch (_: android.content.ActivityNotFoundException) { toast("Android Files is unavailable.") }
+            }))
         }
         body.block(heading("Meal preferences"))
         val bedtime = prefs.getString("bedtime", "").orEmpty()

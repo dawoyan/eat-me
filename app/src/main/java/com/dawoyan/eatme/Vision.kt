@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import com.google.ai.edge.litertlm.Backend
@@ -27,6 +29,9 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 import java.security.MessageDigest
 
 class Vision(private val context: Context) {
@@ -53,18 +58,44 @@ class Vision(private val context: Context) {
         } }
     }
 
-    suspend fun install(uri: Uri, progress: (Int) -> Unit) = modelLock.withLock {
+    suspend fun install(uri: Uri, progress: (Int) -> Unit) = provision(progress) { store ->
+        val stream = context.contentResolver.openInputStream(uri) ?: error("Unable to open selected file.")
+        stream.use(store)
+    }
+
+    suspend fun download(progress: (Int) -> Unit) = provision(progress) { store ->
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val network = manager.activeNetwork ?: error("Connect to an unmetered network first.")
+        val capabilities = manager.getNetworkCapabilities(network)
+        require(capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true) {
+            "Connect to an unmetered network before downloading Gemma."
+        }
+        val connection = network.openConnection(URL(catalog.getString("url"))) as HttpsURLConnection
+        try {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 20_000
+            require(connection.responseCode == 200) { "Download server returned HTTP ${connection.responseCode}." }
+            connection.inputStream.use(store)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private suspend fun provision(
+        progress: (Int) -> Unit,
+        source: ((InputStream) -> Unit) -> Unit
+    ) = provisionLock.withLock {
         withContext(Dispatchers.IO) {
+            if (installed) return@withContext
             val size = catalog.getLong("bytes")
             require(supported) { "Gemma requires a 64-bit ARM device." }
-            require(context.noBackupFilesDir.usableSpace > size + 536_870_912) { "Free at least 3.2 GB to import Gemma." }
+            require(context.noBackupFilesDir.usableSpace > size + 536_870_912) { "Free at least 3.2 GB to install Gemma." }
             val partial = File(context.noBackupFilesDir, "gemma-e2b.partial")
             val sha = MessageDigest.getInstance("SHA-256")
             var length = 0L
             var last = -1
             try {
-                val stream = context.contentResolver.openInputStream(uri) ?: error("Unable to open selected file.")
-                stream.use { input ->
+                source { input ->
                     partial.outputStream().use { output ->
                         val buffer = ByteArray(1024 * 1024)
                         while (true) {
@@ -156,5 +187,6 @@ class Vision(private val context: Context) {
 
     companion object {
         private val modelLock = Mutex()
+        private val provisionLock = Mutex()
     }
 }
