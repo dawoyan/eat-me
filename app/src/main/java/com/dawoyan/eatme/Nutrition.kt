@@ -62,6 +62,73 @@ class Catalog(private val foods: List<Food>) {
         return normalized[name + preparation]?.singleOrNull()
     }
 
+    /**
+     * The closest food for what the AI named (e.g. "Red apple" + "fresh" → "Apples, raw"), or null when nothing is
+     * close enough. Ranks by the AI's main noun (its last word) being in the food's first part, other words present,
+     * the cooking state agreeing (boiled rice is not "uncooked"), and penalises brands and processed forms.
+     */
+    fun bestMatch(portion: Portion): Food? =
+        exactMatch(portion) ?: ranked(portion.food.name, portion.preparation).firstOrNull()?.takeIf { it.second > 3.0 }?.first
+
+    private fun ranked(name: String, preparation: String): List<Pair<Food, Double>> {
+        val label = name.lowercase(Locale.ROOT).split(Regex("\\s+"))
+            .joinToString(" ") { alias[it] ?: it }
+        val lt = tokens(label)
+        if (lt.isEmpty()) return emptyList()
+        val head = lt.last()
+        val core = lt.filter { it !in noise }.ifEmpty { listOf(head) }
+        val want = (tokens(preparation) + lt).flatMap { prepWords[it].orEmpty() }.toSet()
+        val cooking = want.any { it in cookingWords }
+        val out = mutableListOf<Pair<Food, Double>>()
+        for (entry in indexed) {
+            if (head !in entry.all) continue
+            var score = 0.0
+            for (w in core) score += if (w in entry.first) 3.0 else if (w in entry.all) 1.5 else 0.0
+            if (head in entry.first) score += 3.0
+            if (entry.first.toSet() == core.toSet()) score += 2.0
+            for (w in lt) if (w in noise && w in entry.all) score += 0.5
+            for (w in want) if (w in entry.all) score += 1.5
+            if (cooking && entry.all.any { it == "raw" || it == "uncooked" || it == "dry" }) score -= 3.0
+            if (!cooking && want.isEmpty() && "raw" in entry.all) score += 0.5
+            score -= 1.0 * entry.all.count { it in processed && it !in lt }
+            if (entry.branded) score -= 1.5
+            if (entry.food.source == "generic") score += 1.0
+            score -= 0.08 * entry.all.size + 0.5 * maxOf(0, entry.first.size - core.size)
+            out += entry.food to score
+        }
+        return out.sortedByDescending { it.second }
+    }
+
+    private class Entry(val food: Food, val first: List<String>, val all: Set<String>, val branded: Boolean)
+    private val indexed by lazy {
+        foods.map { f ->
+            Entry(f, tokens(f.name.substringBefore(',')), tokens(f.name).toSet(),
+                Regex("\\b[A-Z]{3,}\\b").containsMatchIn(f.name) || "®" in f.name)
+        }
+    }
+
+    private fun stem(w: String) = when {
+        w.endsWith("ies") && w.length > 4 -> w.dropLast(3) + "y"
+        w.endsWith("oes") && w.length > 4 -> w.dropLast(2)
+        w.endsWith("s") && !w.endsWith("ss") && w.length > 3 -> w.dropLast(1)
+        else -> w
+    }
+    private fun tokens(value: String) = Regex("[a-z]+").findAll(value.lowercase(Locale.ROOT)).map { stem(it.value) }.toList()
+
+    private companion object {
+        val prepWords = mapOf("fresh" to listOf("raw"), "uncooked" to listOf("raw"), "steamed" to listOf("cooked"),
+            "boiled" to listOf("boiled", "cooked"), "fried" to listOf("fried"), "grilled" to listOf("grilled", "cooked"),
+            "baked" to listOf("baked", "cooked"), "roasted" to listOf("roasted", "cooked"), "cooked" to listOf("cooked"),
+            "plain" to listOf("plain"))
+        val cookingWords = setOf("boiled", "fried", "grilled", "baked", "roasted", "cooked")
+        val noise = setOf("red", "green", "yellow", "white", "black", "fresh", "sliced", "whole", "plain", "piece",
+            "of", "a", "with", "and", "the", "small", "large", "medium", "homemade", "slice")
+        val processed = setOf("dried", "dry", "canned", "frozen", "dehydrated", "powder", "juice", "concentrate", "mix",
+            "sweetened", "flour", "baby", "infant", "formula", "fast", "restaurant", "sun", "toddler", "imitation", "substitute")
+        val alias = mapOf("lavash" to "lavash", "լավաշ" to "lavash", "dolma" to "dolma", "khorovats" to "khorovats",
+            "matnakash" to "bread white", "spas" to "yogurt", "fries" to "french fries")
+    }
+
     private fun words(value: String): Set<String> = Regex("[a-z0-9]+")
         .findAll(value.lowercase(Locale.ROOT)).map { it.value }.toSet()
 
@@ -76,8 +143,9 @@ class Catalog(private val foods: List<Food>) {
             else -> query
         }
         val words = alias.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        return foods.filter { food -> words.all { food.name.contains(it, ignoreCase = true) } }
+        val exact = foods.filter { food -> words.all { w -> Regex("\\b" + Regex.escape(w), RegexOption.IGNORE_CASE).containsMatchIn(food.name) } }
             .sortedBy { it.name.length }.take(25)
+        return exact.ifEmpty { ranked(query, "").take(25).map { it.first } }
     }
 }
 

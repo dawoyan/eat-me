@@ -1,0 +1,22 @@
+[
+{"name":"Pizza, cheese, typical","id":"generic","values":[266,11,33,10,2.3]},
+{"name":"Pizza, pepperoni, typical","id":"generic","values":[298,12,32,13,2.2]},
+{"name":"Cake, layer, with frosting, typical","id":"generic","values":[370,4,53,16,1]},
+{"name":"Chocolate cake, with frosting, typical","id":"generic","values":[370,5,50,17,2]},
+{"name":"Coffee, black, brewed","id":"generic","values":[1,0.1,0,0,0]},
+{"name":"Tea, brewed, unsweetened","id":"generic","values":[1,0,0.3,0,0]},
+{"name":"Green salad, mixed greens and vegetables, no dressing","id":"generic","values":[17,1.3,3.3,0.2,1.8]},
+{"name":"Salad, vegetable, with oil dressing, typical","id":"generic","values":[80,1.3,5,6,1.8]},
+{"name":"Lavash, Armenian flatbread","id":"generic","values":[275,9,56,1.2,2.2]},
+{"name":"Khorovats, grilled pork, Armenian barbecue","id":"generic","values":[260,26,0,17,0]},
+{"name":"Dolma, grape leaves stuffed with meat and rice","id":"generic","values":[180,8,15,10,2]},
+{"name":"Gata, Armenian sweet pastry","id":"generic","values":[420,6,55,20,1]},
+{"name":"Harissa, Armenian wheat and chicken porridge","id":"generic","values":[120,8,15,3,2]},
+{"name":"French fries, restaurant, typical","id":"generic","values":[312,3.4,41,15,3.8]},
+{"name":"Sandwich, typical, meat and cheese","id":"generic","values":[250,11,28,10,2]},
+{"name":"Soup, vegetable, typical","id":"generic","values":[35,1.5,5,1,1]},
+{"name":"Borscht, beet soup","id":"generic","values":[50,1.5,6,2.5,1.5]},
+{"name":"Sushi, rolls, typical","id":"generic","values":[150,6,28,1,0.5]},
+{"name":"Cookie, typical","id":"generic","values":[480,5,65,22,2]},
+{"name":"Pancakes, typical","id":"generic","values":[227,6,28,10,1]}
+]

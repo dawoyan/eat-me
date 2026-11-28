@@ -59,3 +59,27 @@ class NutritionTest {
         assertEquals(meal, Meal.read(meal.json()))
     }
 }
+
+class MatchTest {
+    private val catalog by lazy {
+        val foods = listOf("src/main/assets/usda.json", "src/main/assets/generic_foods.json").flatMap { path ->
+            val rows = org.json.JSONArray(java.io.File(path).readText())
+            (0 until rows.length()).map { Food.read(rows.getJSONObject(it)) }
+        }
+        Catalog(foods)
+    }
+    private fun match(label: String, prep: String = "") =
+        catalog.bestMatch(Portion(Food(label, "unmatched", List(5) { null }), 100.0, preparation = prep))?.name
+
+    @org.junit.Test fun aiNamesFindNutrition() {
+        org.junit.Assert.assertTrue(match("Red apple", "fresh")!!.startsWith("Apples, raw"))
+        org.junit.Assert.assertTrue(match("white rice", "boiled")!!.let { it.startsWith("Rice, white") && "cooked" in it })
+        org.junit.Assert.assertTrue(match("banana")!!.startsWith("Bananas, raw"))
+        org.junit.Assert.assertTrue(match("pizza")!!.startsWith("Pizza"))
+        org.junit.Assert.assertTrue(match("lavash")!!.startsWith("Lavash"))
+        org.junit.Assert.assertTrue(match("fried egg", "fried")!!.startsWith("Egg"))
+        org.junit.Assert.assertTrue(match("chocolate cake")!!.contains("cake", ignoreCase = true))
+        org.junit.Assert.assertNull(match("qwertyuiop"))
+        org.junit.Assert.assertTrue(catalog.search("Red apple").first().name.startsWith("Apples"))
+    }
+}

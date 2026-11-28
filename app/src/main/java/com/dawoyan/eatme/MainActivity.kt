@@ -64,8 +64,11 @@ class MainActivity : ComponentActivity() {
     private val diary by lazy { Diary(applicationContext) }
     private val vision by lazy { Vision(applicationContext) }
     private val catalog by lazy {
-        val rows = JSONArray(assets.open("usda.json").bufferedReader().use { it.readText() })
-        Catalog((0 until rows.length()).map { Food.read(rows.getJSONObject(it)) })
+        val foods = listOf("usda.json", "generic_foods.json").flatMap { name ->
+            val rows = JSONArray(assets.open(name).bufferedReader().use { it.readText() })
+            (0 until rows.length()).map { Food.read(rows.getJSONObject(it)) }
+        }
+        Catalog(foods)
     }
     private var provider: ProcessCameraProvider? = null
     private var screen = "Camera"
@@ -410,8 +413,10 @@ class MainActivity : ComponentActivity() {
                 assumption = response.first.assumption
                 items = withContext(Dispatchers.Default) {
                     response.first.portions.map { portion ->
-                        val match = catalog.exactMatch(portion)
-                        if (match == null) portion else portion.copy(food = match)
+                        val match = catalog.bestMatch(portion)
+                        DebugLog.d("match '${portion.food.name}' (${portion.preparation}) -> ${match?.name}")
+                        if (match == null) portion else portion.copy(food = match,
+                            preparation = listOf("AI: ${portion.food.name}", portion.preparation).filter { it.isNotBlank() }.joinToString(" · "))
                     }.toMutableList()
                 }
                 if (items.isEmpty()) details += " · No usable food observations"
@@ -453,7 +458,8 @@ class MainActivity : ComponentActivity() {
                     body.block(button("Match nutrition") { chooseFood(index) })
                 } else {
                     body.block(text(nutrition(total(listOf(item)) { it.grams }) +
-                        if (item.food.source == "label") " · User label" else " · USDA FDC ${item.food.source}", 14f))
+                        when (item.food.source) { "label" -> " · User label"; "generic" -> " · Typical values"; else -> " · USDA FDC ${item.food.source}" }, 14f))
+                    body.block(button("Change food match") { chooseFood(index) })
                 }
             }
             body.block(text(assumption.ifBlank { "Add oil, sauce or dressing separately if included." }))
