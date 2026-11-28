@@ -2,12 +2,16 @@ plugins { id("com.android.application") }
 android {
     namespace = "com.dawoyan.eatme"
     compileSdk = 36
+    packaging {
+        jniLibs.useLegacyPackaging = true
+        dex.useLegacyPackaging = true
+    }
     defaultConfig {
         applicationId = "com.dawoyan.eatme"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         ndk { abiFilters += "arm64-v8a" }
     }
 }
