@@ -10,8 +10,8 @@ android {
         applicationId = "com.dawoyan.eatme"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.2.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 }
@@ -27,4 +27,5 @@ dependencies {
     testImplementation("org.json:json:20240303")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 }

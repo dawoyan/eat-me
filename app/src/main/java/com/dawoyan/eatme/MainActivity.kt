@@ -86,29 +86,37 @@ class MainActivity : ComponentActivity() {
     private val gallery = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) {
         it?.let { uri -> openPhoto(uri) }
     }
+    @Volatile private var importPercent: Int? = null
     private val importModel = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val uri = it.data?.data
-        if (it.resultCode == RESULT_OK && uri != null) {
-            setupGemma("Importing") { progress -> vision.install(uri, progress) }
+        if (it.resultCode == RESULT_OK && uri != null && importPercent == null) {
+            importPercent = 0
+            vision.startImport(uri, { p -> importPercent = p }) { err ->
+                importPercent = null
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    if (err == null) toast("Model imported: ${vision.modelName}")
+                    else AlertDialog.Builder(this).setTitle("Import failed").setMessage(err).setPositiveButton("Close", null).show()
+                    if (screen == "Settings") settings()
+                }
+            }
+            settings()
         }
     }
 
-    private fun setupGemma(label: String, install: suspend ((Int) -> Unit) -> Unit) {
-        if (modelTask?.isActive == true) return
-        modelTask = lifecycleScope.launch {
-            try {
-                install { percent -> runOnUiThread { settingsStatus?.text = "$label Gemma · $percent%" } }
-                toast("Gemma installed")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast(e.message ?: "Gemma setup failed.")
-            } finally {
-                modelTask = null
-                if (screen == "Settings" && !isDestroyed) settings()
+    private val saveLog = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
+        it?.let { uri ->
+            lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val text = DebugLog.export(applicationContext, 5)
+                        checkNotNull(contentResolver.openOutputStream(uri)).bufferedWriter().use { w -> w.write(text) }
+                    }
+                    toast("Log saved")
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { toast("Could not save log: ${e.message}") }
             }
         }
-        settings()
     }
 
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
@@ -131,6 +139,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DebugLog.init(applicationContext)
+        Thread.getDefaultUncaughtExceptionHandler().let { previous ->
+            Thread.setDefaultUncaughtExceptionHandler { t, e -> DebugLog.e("crash on ${t.name}", e); previous?.uncaughtException(t, e) }
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
@@ -389,8 +401,11 @@ class MainActivity : ComponentActivity() {
         analysis = lifecycleScope.launch {
             val started = SystemClock.elapsedRealtime()
             val response = vision.analyze(bitmap, prefs.getString("model", "Auto") ?: "Auto")
-            details = if (response == null) "Local recognition unavailable. Add foods manually or set up a model."
-                else "${response.second} · ${(SystemClock.elapsedRealtime() - started) / 1000f} s"
+            details = if (response == null) "Local recognition unavailable. Add foods manually or set up a model." +
+                    vision.lastError.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
+                else "${response.second} · ${(SystemClock.elapsedRealtime() - started) / 1000f} s" +
+                    vision.lastError.takeIf { it.isNotBlank() }?.let { "\n\nTried before:\n$it" }.orEmpty()
+            DebugLog.d("result: ${response?.second} items=${response?.first?.portions?.map { it.food.name to it.grams }}")
             if (response != null) {
                 assumption = response.first.assumption
                 items = withContext(Dispatchers.Default) {
@@ -699,35 +714,45 @@ class MainActivity : ComponentActivity() {
             state.text = "Model setup in progress…"
             body.block(button("Cancel setup") { modelTask?.cancel() })
         }
-        body.block(heading("Gemma 4 E2B"))
-        body.block(text(when {
-            vision.installed -> "Verified model installed · 2.59 GB"
+        body.block(heading("Vision model (Gemma)"))
+        val downloading = vision.downloadProgress()
+        val copying = importPercent
+        val modelState = text(when {
+            copying != null -> "Importing model… $copying%"
+            downloading != null -> "Downloading Gemma… $downloading% (continues in the background)"
+            vision.installed -> "Ready · ${vision.modelName} · ${(vision.active?.length() ?: 0) / 1_000_000} MB"
             !vision.supported -> "Requires a 64-bit ARM device."
-            else -> "Optional · 2.59 GB. Download directly or import the matching .litertlm file from Downloads. Models stored privately by other apps are unavailable to Eat-me."
-        }))
-        if (modelTask == null && vision.supported) {
-            if (vision.installed) body.block(button("Delete Gemma model") {
+            else -> "Not installed. Download Gemma 4 E2B (2.59 GB, once; Wi-Fi is better), or import any LiteRT-LM .litertlm vision model file. Without a model, photos are recognized by simple image labels."
+        })
+        body.block(modelState)
+        if (copying != null || downloading != null) lifecycleScope.launch {
+            kotlinx.coroutines.delay(1500)
+            if (screen == "Settings" && settingsStatus === state && !isDestroyed) settings()
+        }
+        if (downloading != null) body.block(button("Cancel download") { vision.cancelDownload(); settings() })
+        if (copying == null && downloading == null && vision.supported) {
+            if (vision.installed) body.block(button("Delete model") {
                 confirm("Delete the installed model?") {
-                    lifecycleScope.launch { vision.deleteGemma(); settings() }
+                    lifecycleScope.launch { vision.deleteModels(); settings() }
                 }
             })
-            else body.block(row(button("Download in Eat-me") {
+            body.block(row(button(if (vision.installed) "Download Gemma again" else "Download Gemma") {
                 AlertDialog.Builder(this).setTitle("Download Gemma 4 E2B?")
-                    .setMessage("Downloads 2.59 GB over an unmetered connection. Keep Eat-me open until it finishes.")
+                    .setMessage("Downloads 2.59 GB with Android's download manager. It continues in the background with a notification; you can leave Eat-me.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Download") { _, _ ->
-                        setupGemma("Downloading") { progress -> vision.download(progress) }
+                        vision.download()?.let { toast(it) }
+                        settings()
                     }.show()
-            }, button("Import from Downloads") {
+            }, button("Import model file") {
                 try {
                     importModel.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
-                        putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
-                            android.provider.DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads"))
                     })
                 } catch (_: android.content.ActivityNotFoundException) { toast("Android Files is unavailable.") }
             }))
         }
+        vision.lastError.takeIf { it.isNotBlank() }?.let { body.block(text("Last problem: $it", 13f)) }
         body.block(heading("Meal preferences"))
         val bedtime = prefs.getString("bedtime", "").orEmpty()
         body.block(button("Bedtime · ${bedtime.ifBlank { "Unset" }}") {
@@ -758,6 +783,11 @@ class MainActivity : ComponentActivity() {
         body.block(button(if (showCalories) "Hide calories" else "Show calories") {
             prefs.edit().putBoolean("calories", !showCalories).apply()
             settings()
+        })
+        body.block(heading("Debug"))
+        body.block(text("Save the last 5 minutes of the app log (recognition steps, model answers, errors) to send for fixing.", 13f))
+        body.block(button("Save debug log (last 5 min)") {
+            saveLog.launch("eat-me-log-${java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))}.txt")
         })
         body.block(heading("Privacy"))
         body.block(text("Photos stay on this device. The diary stores food and portion data."))

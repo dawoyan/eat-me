@@ -37,10 +37,11 @@ class NutritionTest {
         val output = parseObservation(sample)
         assertEquals(150.0, output.portions.single().grams, 0.01)
         assertNull(output.portions.single().food.values[0])
-        for (invalid in listOf("-150", "1e1000", "6000", "50", "\"150\"")) {
-            assertThrows(Exception::class.java) { parseObservation(sample.replace(":150", ":$invalid")) }
-        }
-        assertThrows(Exception::class.java) { parseObservation(sample.replace("adequate", "non_food")) }
+        assertEquals(150.0, parseObservation("Sure! ```json\n" + sample.replace(":150", ":\"150 g\"") + "\n```").portions.single().grams, 0.01)
+        assertEquals(5000.0, parseObservation(sample.replace(":150", ":6000")).portions.single().grams, 0.01)
+        assertTrue(parseObservation(sample.replace(":150", ":-150")).portions.isEmpty())
+        assertTrue(parseObservation(sample.replace("adequate", "non_food")).portions.isEmpty())
+        assertThrows(Exception::class.java) { parseObservation("I see a plate of rice") }
     }
 
     @Test fun sleepAfterMidnightAndDaylightSavingsUseElapsedTime() {

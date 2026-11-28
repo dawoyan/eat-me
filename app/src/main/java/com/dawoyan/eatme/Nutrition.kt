@@ -83,27 +83,37 @@ class Catalog(private val foods: List<Food>) {
 
 data class Observation(val quality: String, val portions: List<Portion>, val assumption: String)
 
+/**
+ * Reads a model's answer leniently: small on-device models wrap JSON in prose or code fences, quote numbers, skip
+ * fields or put grams out of order. Bad rows are dropped or repaired instead of failing the whole photo.
+ */
 fun parseObservation(raw: String): Observation {
-    require(raw.length <= 12_000)
-    val root = JSONObject(raw.trim().removePrefix("```json").removeSuffix("```").trim())
-    require(root.get("schemaVersion") == 1)
-    val quality = root.get("imageQuality") as String
-    require(quality in setOf("adequate", "unclear", "non_food"))
-    val foods = root.getJSONArray("foods")
-    require(foods.length() <= 10 && (quality == "adequate" || foods.length() == 0))
-    val assumption = root.get("assumption") as String
-    require(assumption.length <= 160)
-    val portions = (0 until foods.length()).map { index ->
-        val row = foods.getJSONObject(index)
-        val name = (row.get("label") as String).trim()
-        val prep = (row.get("preparation") as String).trim()
-        val grams = (row.get("estimatedGrams") as Number).toDouble()
-        val low = (row.get("minGrams") as Number).toDouble()
-        val high = (row.get("maxGrams") as Number).toDouble()
-        require(name.length in 1..70 && prep.length <= 40 && low in 0.0..grams &&
-            grams > 0 && grams <= high && high <= 5000)
-        Portion(Food(name, "unmatched", List(nutrients.size) { null }), grams, low, high,
-            preparation = prep)
+    require(raw.length <= 12_000) { "answer too long" }
+    val start = raw.indexOf('{')
+    val end = raw.lastIndexOf('}')
+    require(start >= 0 && end > start) { "no JSON in answer: ${raw.take(120)}" }
+    val root = JSONObject(raw.substring(start, end + 1))
+    fun num(row: JSONObject, vararg keys: String): Double? = keys.firstNotNullOfOrNull { key ->
+        when (val v = row.opt(key)) {
+            is Number -> v.toDouble()
+            is String -> Regex("[0-9]+(\\.[0-9]+)?").find(v)?.value?.toDoubleOrNull()
+            else -> null
+        }
+    }?.takeIf { it.isFinite() }
+    val foods = root.optJSONArray("foods") ?: root.optJSONArray("items") ?: org.json.JSONArray()
+    val portions = (0 until minOf(foods.length(), 10)).mapNotNull { index ->
+        val row = foods.optJSONObject(index) ?: return@mapNotNull null
+        val name = (row.optString("label").ifBlank { row.optString("name") }).trim().take(70)
+        val grams = num(row, "estimatedGrams", "grams", "weight") ?: return@mapNotNull null
+        if (name.isEmpty() || grams <= 0) return@mapNotNull null
+        val g = grams.coerceAtMost(5000.0)
+        val low = (num(row, "minGrams") ?: g * 0.6).coerceIn(0.0, g)
+        val high = (num(row, "maxGrams") ?: g * 1.4).coerceIn(g, 5000.0)
+        Portion(Food(name, "unmatched", List(nutrients.size) { null }), g, low, high,
+            preparation = row.optString("preparation").trim().take(40))
     }
-    return Observation(quality, portions, assumption)
+    val quality = root.optString("imageQuality").takeIf { it in setOf("adequate", "unclear", "non_food") }
+        ?: if (portions.isEmpty()) "unclear" else "adequate"
+    val assumption = root.optString("assumption").ifBlank { "Portion estimated without a scale" }.take(160)
+    return Observation(quality, if (quality == "adequate") portions else emptyList(), assumption)
 }
