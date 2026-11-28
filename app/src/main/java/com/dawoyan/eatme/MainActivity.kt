@@ -449,7 +449,7 @@ class MainActivity : ComponentActivity() {
         }
         if (items.isEmpty()) body.block(text("Add foods and portions to estimate nutrition."))
         if (items.isNotEmpty()) {
-            body.block(heading("Full meal"))
+            body.block(heading("Full meal · total before eating"))
             body.block(text(nutrition(total(items) { it.grams })))
             if (items.any { it.low != it.high }) {
                 val low = total(items) { it.low }[0]
@@ -473,7 +473,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             body.block(text(assumption.ifBlank { "Add oil, sauce or dressing separately if included." }))
-            body.block(heading("Amount eaten"))
+            body.block(heading("Total eaten"))
             body.block(text(nutrition(total(items) { it.grams * it.fraction })))
         }
         body.block(row(button("Add food") { chooseFood(null) }, button("Add label data") { customFood(null) }))
@@ -505,19 +505,22 @@ class MainActivity : ComponentActivity() {
         if (shot != null && items.isEmpty()) body.block(button("Retry recognition") { analyze() })
     }
 
-    private fun nutrition(values: List<Double?>): String = nutrients.indices
-        .filter { it != 0 || prefs.getBoolean("calories", true) }
-        .joinToString("   ·   ") { i ->
-            val label = nutrients[i]
-            "${values[i]?.roundToInt() ?: "Unknown"} $label"
+    private fun nutrition(values: List<Double?>): String {
+        val labels = listOf("Calories", "Protein", "Carbs", "Fat", "Fiber")
+        return nutrients.indices.filter { it != 0 || prefs.getBoolean("calories", true) }.joinToString("  ·  ") { i ->
+            val value = values[i]
+            val formatted = if (value == null) "Unknown" else if (i == 0) "${value.roundToInt()} kcal"
+                else "${formatMeasure(value)} g"
+            "${labels[i]}: $formatted"
         }
+    }
 
     private fun todayText(): String {
         val zone = ZoneId.systemDefault()
         val today = java.time.LocalDate.now(zone)
         val meals = diary.all().filter { it.at.atZone(zone).toLocalDate() == today }
         if (meals.isEmpty()) return "No meals logged today."
-        return nutrition(total(meals.flatMap { it.items }) { it.grams * it.fraction }) + "\nLogged meals only"
+        return "Today’s total eaten\n" + nutrition(total(meals.flatMap { it.items }) { it.grams * it.fraction }) + "\nLogged meals only"
     }
 
     private fun field(hint: String, initial: String = "", numeric: Boolean = false) = EditText(this).apply {
@@ -753,7 +756,7 @@ class MainActivity : ComponentActivity() {
         body.block(heading("Meals"))
         if (meals.isEmpty()) body.block(text("No meals logged on this day."))
         else {
-            body.block(text(nutrition(total(meals.flatMap { it.items }) { it.grams * it.fraction })))
+            body.block(text("Day total eaten\n" + nutrition(total(meals.flatMap { it.items }) { it.grams * it.fraction })))
             meals.forEach { meal ->
                 body.block(heading(meal.at.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")), 18f))
                 body.block(text(meal.items.joinToString { "${it.food.name} · ${(it.grams * it.fraction).roundToInt()} g" }))
@@ -811,8 +814,8 @@ class MainActivity : ComponentActivity() {
         meals.forEach { meal ->
             val at = meal.at.atZone(ZoneId.of(meal.zone)).format(DateTimeFormatter.ofPattern("MMM d · HH:mm"))
             body.block(heading(at))
-            body.block(text(meal.items.joinToString { it.food.name }))
-            body.block(text(nutrition(total(meal.items) { it.grams * it.fraction })))
+            body.block(text(meal.items.joinToString { "${it.food.name} · ${(it.grams * it.fraction).roundToInt()} g eaten" }))
+            body.block(text("Meal total eaten\n" + nutrition(total(meal.items) { it.grams * it.fraction })))
             body.block(row(button("Edit") {
                 editing = true
                 mealId = meal.id
