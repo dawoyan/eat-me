@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "system": {"name":"Gemini Nano", "runtime":"ML Kit GenAI Prompt 1.0.0-beta4", "status":"provisional", "provisioning":"Android AICore"},
+  "gemma": {
+    "name":"Gemma 4 E2B Instruct",
+    "revision":"2e12bfd869b2962984f97a1f2a26807316d534cc",
+    "url":"https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/2e12bfd869b2962984f97a1f2a26807316d534cc/gemma-4-E2B-it.litertlm",
+    "sha256":"181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+    "bytes":2588147712,
+    "license":"Apache-2.0",
+    "format":"litertlm",
+    "modalities":["image","text"],
+    "runtime":"LiteRT-LM 0.20.0",
+    "abi":"arm64-v8a",
+    "appMinSdk":28,
+    "backends":["GPU","CPU"],
+    "status":"provisional",
+    "measuredRuntimeMemory":null,
+    "foodBenchmark":null
+  }
+}
