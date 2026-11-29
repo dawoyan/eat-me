@@ -2,6 +2,7 @@ plugins { id("com.android.application") }
 android {
     namespace = "com.dawoyan.eatme"
     compileSdk = 36
+    androidResources { noCompress += "tflite" }
     packaging {
         jniLibs.useLegacyPackaging = true
         dex.useLegacyPackaging = true
@@ -10,8 +11,8 @@ android {
         applicationId = "com.dawoyan.eatme"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "0.6.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 }
@@ -28,4 +29,5 @@ dependencies {
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:image-labeling:17.0.9")
+    implementation("com.google.mediapipe:tasks-vision:0.10.26.1")
 }

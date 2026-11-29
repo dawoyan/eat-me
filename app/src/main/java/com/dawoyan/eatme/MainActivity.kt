@@ -65,6 +65,13 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private val diary by lazy { Diary(applicationContext) }
     private val vision by lazy { Vision(applicationContext) }
+    private val dishes by lazy { DishBook(applicationContext) }
+    private val eye by lazy { DishEye(applicationContext) }
+    private var dishMatch: Pair<Dish, Float>? = null
+    private var shotPrint: FloatArray? = null
+    private var skipDish = false
+    private var dishDraft: Pair<String?, String>? = null
+    private fun back() { if (dishDraft != null) dishEditor() else result() }
     private val catalog by lazy {
         val foods = listOf("usda.json", "generic_foods.json").flatMap { name ->
             val rows = JSONArray(assets.open(name).bufferedReader().use { it.readText() })
@@ -91,7 +98,7 @@ class MainActivity : ComponentActivity() {
         if (screen == "Camera") camera()
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) { prefs.edit().putBoolean("waterReminder", false).apply(); WaterReminder.update(this, false); toast("Notifications are needed for water reminders.") }
+        if (!granted) { prefs.edit().putBoolean("waterReminder", false).apply(); WaterReminder.update(this, false); toast("Notifications are off: no water or \"enough\" reminders.") }
         if (screen == "Settings") settings()
     }
     private val gallery = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) {
@@ -159,7 +166,9 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 when {
                     screen == "Camera" -> finish()
-                    screen == "Choose food" || screen == "Edit food" -> result()
+                    screen == "Choose food" || screen == "Edit food" -> back()
+                    screen == "Dish" -> { dishDraft = null; items.clear(); dishList() }
+                    screen == "Dishes" -> settings()
                     screen == "Day details" -> statistics()
                     editing && screen == "Meal" -> history()
                     else -> camera()
@@ -277,8 +286,10 @@ class MainActivity : ComponentActivity() {
         editing = false
         details = ""
         assumption = ""
+        dishMatch = null; dishDraft = null; shotPrint = null
         page("Camera", "Eat-me", false)
         body.block(row(button("History") { history() }, button("Statistics") { statistics() }, button("Settings") { settings() }))
+        body.block(todayBadge())
         val targetBody = body
         val frame = FrameLayout(this).apply { background = rounded(surface); clipToOutline = true }
         body.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
@@ -355,6 +366,9 @@ class MainActivity : ComponentActivity() {
     private fun hasCameraPermission() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private fun startDraft() {
+        dishMatch = null
+        shotPrint = null
+        dishDraft = null
         mealId = UUID.randomUUID().toString()
         items.clear()
         editing = false
@@ -382,7 +396,7 @@ class MainActivity : ComponentActivity() {
                 shot = bitmap
                 if (prefs.getString("model", "Auto") == "Manual") result() else analyze()
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { toast("This photo could not be opened.") }
+            catch (e: Exception) { DebugLog.e("open photo failed $uri", e); toast("This photo could not be opened.") }
             finally {
                 temporary?.delete()
                 if (body === previous) busy = false
@@ -412,6 +426,18 @@ class MainActivity : ComponentActivity() {
             result()
         })
         analysis = lifecycleScope.launch {
+            val print = withContext(Dispatchers.Default) { eye.print(bitmap) }
+            shotPrint = print
+            val known = print?.let { p -> withContext(Dispatchers.IO) { dishes.recognise(p) } }
+            DebugLog.d("dish check: ${known?.let { "${it.first.name} ${"%.2f".format(it.second)}" } ?: "no saved dish matches"}")
+            if (known != null && !skipDish) {
+                dishMatch = known
+                items = known.first.items.map { it.copy() }.toMutableList()
+                details = "Recognised your dish \"${known.first.name}\" (${(known.second * 100).roundToInt()}% alike)"
+                result()
+                return@launch
+            }
+            skipDish = false
             val started = SystemClock.elapsedRealtime()
             val response = vision.analyze(bitmap, prefs.getString("model", "Auto") ?: "Auto")
             details = if (response == null) "Local recognition unavailable. Add foods manually or set up a model." +
@@ -447,6 +473,15 @@ class MainActivity : ComponentActivity() {
         if (details.startsWith("Local recognition") || details.contains("No usable")) {
             body.block(text("Add foods manually or try a clearer photo."))
         }
+        dishMatch?.let { (dish, sim) ->
+            body.block(text("🍽 This looks like your dish \"${dish.name}\" · ${(sim * 100).roundToInt()}% alike", 17f, Color.WHITE).apply {
+                background = rounded(DayState.GREEN.color); setPadding(dp(14), dp(12), dp(14), dp(12))
+            })
+            body.block(button("✓ Log \"${dish.name}\" now", true) { logMeal() })
+            body.block(button("Not this dish — recognise with AI") {
+                dishMatch = null; items.clear(); skipDish = true; analyze()
+            })
+        }
         if (items.isEmpty()) body.block(text("Add foods and portions to estimate nutrition."))
         if (items.isNotEmpty()) {
             body.block(heading("Foods"))
@@ -460,6 +495,7 @@ class MainActivity : ComponentActivity() {
             body.block(text(nutrition(total(items) { it.grams * it.fraction })))
         }
         body.block(button("+ Add food") { chooseFood(null) })
+        if (items.isNotEmpty()) body.block(button(if (dishMatch != null) "Update dish \"${dishMatch!!.first.name}\"" else "★ Save as my dish") { saveAsDish() })
         if (shot != null) body.block(button("Read package label or barcode") { readPackage() })
         body.block(heading("Meal timing"))
         val clock = Clock.systemDefaultZone()
@@ -474,18 +510,116 @@ class MainActivity : ComponentActivity() {
                 "${(first.grams / 2).roundToInt()} g of ${first.food.name} and save the rest for later."))
         }
         body.block(heading("Logged today"))
+        body.block(todayBadge())
         body.block(text(todayText(), 15f))
         body.block(row(button("Retake") { camera() }, button("Log meal", true) {
             if (items.none { it.grams * it.fraction > 0 }) {
                 toast("Enter an amount eaten before logging.")
             } else {
-                try {
-                    diary.save(mealId, items.toList())
-                    history()
-                } catch (_: Exception) { toast("Could not save the meal.") }
+                logMeal()
             }
         }))
         if (shot != null && items.isEmpty()) body.block(button("Retry recognition") { analyze() })
+    }
+
+    private fun logMeal() {
+        try {
+            diary.save(mealId, items.toList())
+            val dish = dishMatch?.first
+            val print = shotPrint
+            if (dish != null && print != null) dishes.addPrint(dish.id, print)
+            DebugLog.d("meal logged ${items.size} items dish=${dish?.name}")
+            DayGoal.checkEnough(applicationContext, diary.all())
+            dishMatch = null; shotPrint = null
+            if (android.os.Build.VERSION.SDK_INT >= 33 && prefs.getBoolean("enoughNotice", true) && !prefs.getBoolean("notifAsked", false) &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                prefs.edit().putBoolean("notifAsked", true).apply()
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            history()
+        } catch (e: Exception) { DebugLog.e("save meal failed", e); toast("Could not save the meal.") }
+    }
+
+    /** Today's calories against the goal, coloured green / yellow / red. */
+    private fun todayBadge(): View {
+        val goal = DayGoal.goal(this)
+        val eaten = DayGoal.byDay(diary.all())[LocalDate.now()]
+        val state = DayGoal.state(eaten, goal)
+        val left = goal - (eaten ?: 0.0)
+        val line = if (eaten == null || eaten <= 0) "Today · 0 / $goal kcal · nothing logged yet"
+            else "Today · ${eaten.roundToInt()} / $goal kcal · ${state.label}" +
+                if (left > 0) " · ${left.roundToInt()} left" else " · enough for today ✋"
+        return text(line, 15f, Color.WHITE).apply {
+            background = rounded(if (state == DayState.NONE) surface else state.color)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+    }
+
+    private fun saveAsDish() {
+        val layout = column().apply { setPadding(dp(20), 0, dp(20), 0) }
+        val name = field("Dish name · any language", dishMatch?.first?.name.orEmpty())
+        layout.block(text("Saved dishes are recognised from the photo next time and logged in one tap."))
+        layout.block(name)
+        val dialog = AlertDialog.Builder(this).setTitle("Save as my dish").setView(layout)
+            .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val n = name.text.toString().trim()
+                if (n.isEmpty()) { name.error = "Enter a name"; return@setOnClickListener }
+                lifecycleScope.launch {
+                    val print = shotPrint ?: shot?.let { b -> withContext(Dispatchers.Default) { eye.print(b) } }
+                    val dish = withContext(Dispatchers.IO) { dishes.save(dishMatch?.first?.id, n, items.toList(), print) }
+                    dishMatch = dish to 1f
+                    toast(if (print != null) "Dish saved · will be recognised from photos" else "Dish saved · add a photo of it to recognise it later")
+                    dialog.dismiss(); result()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    /** My dishes: create one from ingredients, edit, log, delete. */
+    private fun dishList() {
+        page("Dishes", "My dishes")
+        body.block(text("A dish is a meal you eat often. Write its ingredients in English, Հայերեն or Русский. " +
+            "Take a photo of it once (Camera → Save as my dish) and next time the app recognises it and logs it in one tap."))
+        body.block(button("+ New dish from ingredients", true) {
+            startDraft(); dishDraft = null to ""; dishEditor()
+        })
+        val all = dishes.all()
+        if (all.isEmpty()) body.block(text("No dishes yet."))
+        all.forEach { dish ->
+            body.block(heading(dish.name, 19f))
+            body.block(text(dish.items.joinToString { "${it.food.name} ${it.grams.roundToInt()} g" }, 14f))
+            body.block(text(nutrition(total(dish.items) { it.grams }) + " · ${dish.prints.size} photo(s)", 13f))
+            body.block(row(button("Log now") {
+                startDraft(); items = dish.items.map { it.copy() }.toMutableList(); dishMatch = dish to 1f; result()
+            }, button("Edit") {
+                startDraft(); items = dish.items.map { it.copy() }.toMutableList(); dishDraft = dish.id to dish.name; dishEditor()
+            }, button("Delete") { confirm("Delete dish \"${dish.name}\"?") { dishes.delete(dish.id); dishList() } }))
+        }
+    }
+
+    private fun dishEditor() {
+        val draft = dishDraft ?: return dishList()
+        page("Dish", if (draft.first == null) "New dish" else "Edit dish")
+        val name = field("Dish name · English / Հայերեն / Русский", draft.second)
+        name.doAfterTextChanged { dishDraft = draft.first to it.toString() }
+        body.block(name)
+        body.block(heading("Ingredients"))
+        if (items.isEmpty()) body.block(text("Add each ingredient with its amount in grams, e.g. „լոլիկ“, „помидоры“ or „tomato“."))
+        items.forEachIndexed { index, item ->
+            body.block(button("${item.food.name} · ${item.grams.roundToInt()} g  ›") { foodEditor(index) })
+        }
+        body.block(button("+ Add ingredient") { foodEditor(null) })
+        if (items.isNotEmpty()) body.block(text("Whole dish\n" + nutrition(total(items) { it.grams })))
+        body.block(row(button("Cancel") { dishDraft = null; items.clear(); dishList() }, button("Save dish", true) {
+            val n = (dishDraft?.second ?: "").trim()
+            if (n.isEmpty()) { toast("Enter the dish name."); return@button }
+            if (items.isEmpty()) { toast("Add at least one ingredient."); return@button }
+            dishes.save(draft.first, n, items.toList(), null)
+            dishDraft = null; items.clear(); toast("Dish saved"); dishList()
+        }))
     }
 
     private fun nutrition(values: List<Double?>): String {
@@ -570,7 +704,7 @@ class MainActivity : ComponentActivity() {
                 if (index == null) items.add(Portion(food, 100.0))
                 else items[index] = items[index].copy(food = food)
                 dialog.dismiss()
-                result()
+                back()
                 editPortion(index ?: items.lastIndex)
             }
         }
@@ -609,7 +743,7 @@ class MainActivity : ComponentActivity() {
             matches.removeAllViews()
             val query = name.text.toString().trim()
             if (query.isBlank()) return
-            val found = catalog.search(query).take(5)
+            val found = catalog.search(Words.english(query)).take(5)
             if (found.isEmpty()) matches.block(text("No matching food found. Try another name or enter label values.", 14f))
             else {
                 matches.block(text("Choose a match:", 14f))
@@ -640,11 +774,11 @@ class MainActivity : ComponentActivity() {
                 low = if (original != null && original.grams == weight) original.low else weight,
                 high = if (original != null && original.grams == weight) original.high else weight)
             if (index == null) items.add(item) else items[index] = item
-            result()
+            back()
         })
-        if (index != null) body.block(button("Remove food") { items.removeAt(index); result() })
+        if (index != null) body.block(button("Remove food") { items.removeAt(index); back() })
         body.block(button("Enter nutrition from a label") { customFood(index) })
-        body.block(button("Cancel") { result() })
+        body.block(button("Cancel") { back() })
         if (original?.food?.source == "unmatched") showMatches()
         updatePreview()
     }
@@ -699,8 +833,13 @@ class MainActivity : ComponentActivity() {
             button(statsMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy"))) {},
             button("Next ›") { statsMonth = statsMonth.plusMonths(1); statistics() }))
         val monthMeals = meals.filter { YearMonth.from(it.at.atZone(zone)) == statsMonth }
+        val kcalByDay = DayGoal.byDay(meals, zone)
+        val goal = DayGoal.goal(this)
+        body.block(todayBadge())
+        val past = kcalByDay.filterKeys { YearMonth.from(it) == statsMonth && it.isBefore(LocalDate.now()) }.values.map { DayGoal.state(it, goal) }
+        if (past.isNotEmpty()) body.block(text("Past days: 🟢 ${past.count { it == DayState.GREEN }}  🟡 ${past.count { it == DayState.YELLOW }}  🔴 ${past.count { it == DayState.RED }}  · goal $goal kcal", 14f))
         body.block(text("${monthMeals.size} meals logged this month" + if (monthMeals.isEmpty()) "" else "\n" + nutrition(total(monthMeals.flatMap { it.items }) { it.grams * it.fraction })))
-        body.block(text("Tap a day to see its meals or update measurements. ● Meal  ◆ Measurements", 13f))
+        body.block(text("Tap a day to see its meals or update measurements. ● Meal  ◆ Measurements. Past days: green = within goal, yellow = up to 15% over or very little logged, red = more.", 13f))
         body.block(row(*listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").map { label -> text(label, 12f).apply { gravity = Gravity.CENTER } }.toTypedArray()))
         val first = statsMonth.atDay(1)
         val offset = first.dayOfWeek.value - 1
@@ -713,8 +852,10 @@ class MainActivity : ComponentActivity() {
                     val date = statsMonth.atDay(number)
                     val hasMeal = meals.any { it.at.atZone(zone).toLocalDate() == date }
                     val hasMeasurement = entries.containsKey(date)
+                    val dayState = if (date.isBefore(LocalDate.now())) DayGoal.state(kcalByDay[date], goal) else DayState.NONE
                     button("$number\n${if (hasMeal) "●" else ""}${if (hasMeasurement) "◆" else ""}", date == LocalDate.now()) { statsDay = date; dayDetails(date) }.apply {
                         textSize = 12f; setPadding(0, 0, 0, 0); minHeight = dp(50); minimumHeight = dp(50)
+                        if (dayState != DayState.NONE) { background = rounded(dayState.color, 12); setTextColor(Color.WHITE) }
                         contentDescription = "$date${if (hasMeal) ", meals logged" else ""}${if (hasMeasurement) ", measurements recorded" else ""}"
                     }
                 } else View(this)
@@ -744,6 +885,11 @@ class MainActivity : ComponentActivity() {
         body.block(heading("Meals"))
         if (meals.isEmpty()) body.block(text("No meals logged on this day."))
         else {
+            val dayKcal = DayGoal.byDay(meals)[date]
+            val st = DayGoal.state(dayKcal, DayGoal.goal(this))
+            body.block(text("${dayKcal?.roundToInt() ?: 0} / ${DayGoal.goal(this)} kcal · ${st.label}", 15f, Color.WHITE).apply {
+                background = rounded(if (st == DayState.NONE) surface else st.color); setPadding(dp(14), dp(10), dp(14), dp(10))
+            })
             body.block(text("Day total eaten\n" + nutrition(total(meals.flatMap { it.items }) { it.grams * it.fraction })))
             meals.forEach { meal ->
                 body.block(heading(meal.at.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")), 18f))
@@ -795,6 +941,7 @@ class MainActivity : ComponentActivity() {
     private fun history() {
         shot = null
         page("History", "Meal diary")
+        body.block(todayBadge())
         body.block(text(todayText()))
         body.block(button("Export JSON") { export.launch("eat-me-diary.json") })
         val meals = diary.all()
@@ -819,6 +966,26 @@ class MainActivity : ComponentActivity() {
 
     private fun settings() {
         page("Settings", "Settings")
+        body.block(heading("Daily calories"))
+        val goal = DayGoal.goal(this)
+        body.block(button("Daily goal · $goal kcal") {
+            val input = field("kcal per day", goal.toString(), true)
+            val box = column().apply { setPadding(dp(20), 0, dp(20), 0); block(input) }
+            AlertDialog.Builder(this).setTitle("Daily calorie goal").setView(box).setNegativeButton("Cancel", null)
+                .setPositiveButton("Save") { _, _ ->
+                    val v = input.text.toString().toDoubleOrNull()?.roundToInt()
+                    if (v == null || v !in 800..6000) toast("Enter 800–6000 kcal.")
+                    else { prefs.edit().putInt("kcalGoal", v).apply(); settings() }
+                }.show()
+        })
+        val enough = prefs.getBoolean("enoughNotice", true)
+        body.block(button(if (enough) "\"Enough for today\" notification · On" else "\"Enough for today\" notification · Off") {
+            prefs.edit().putBoolean("enoughNotice", !enough).apply()
+            if (!enough && android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else settings()
+        })
+        body.block(heading("My dishes"))
+        body.block(button("★ My dishes (${dishes.all().size})") { dishList() })
         val enabled = prefs.getBoolean("waterReminder", false)
         body.block(heading("Water reminder"))
         body.block(text("A reminder about every 2 hours between 9:00 and 22:00. Timing may vary with battery settings."))
